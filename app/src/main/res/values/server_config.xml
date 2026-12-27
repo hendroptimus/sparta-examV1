@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!--
+      PENGATURAN SERVER TERPUSAT (Edit cukup di file ini sebelum build APK siswa):
+
+      1. sparta_default_server_url:
+         Base URL bersih untuk halaman & endpoint API (/api/exam_status.php, /api/exam_violation.php).
+         JANGAN sertakan parameter query seperti ?i=1 di sini.
+
+      2. sparta_start_url:
+         URL awal yang dibuka WebView saat aplikasi dijalankan.
+         Mendukung query seperti ?i=1 (InfinityFree rf.gd).
+
+      3. sparta_remote_config_url (Opsional):
+         URL file JSON pusat bila suatu saat server berpindah domain/IP agar semua HP
+         siswa otomatis memperbarui alamat tanpa install ulang APK.
+         Format JSON:
+         {
+           "server_url": "https://domain-baru.sch.id/",
+           "max_violations": 1
+         }
+    -->
+    <string name="sparta_default_server_url" translatable="false">https://sparta-exam.rf.gd/</string>
+    <string name="sparta_start_url" translatable="false">https://sparta-exam.rf.gd/?i=1</string>
+    <string name="sparta_remote_config_url" translatable="false"></string>
+
+    <!-- false = siswa hanya instal & langsung masuk halaman ujian tanpa tombol Pengaturan Server.
+         Panitia/teknisi tetap dapat membuka menu admin lewat ketuk 5x sudut kiri atas (PIN 3333). -->
+    <bool name="sparta_show_server_settings_to_students">false</bool>
+</resources>
