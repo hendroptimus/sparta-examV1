@@ -20,8 +20,8 @@
            "max_violations": 1
          }
     -->
-    <string name="sparta_default_server_url" translatable="false">https://sparta-exam.rf.gd/</string>
-    <string name="sparta_start_url" translatable="false">https://sparta-exam.rf.gd/?i=1</string>
+    <string name="sparta_default_server_url" translatable="false">https://sparta-exam.smkn3tanjungpandan.com/</string>
+    <string name="sparta_start_url" translatable="false">https://sparta-exam.smkn3tanjungpandan.com/</string>
     <string name="sparta_remote_config_url" translatable="false"></string>
 
     <!-- false = siswa hanya instal & langsung masuk halaman ujian tanpa tombol Pengaturan Server.

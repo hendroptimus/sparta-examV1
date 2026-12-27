@@ -137,7 +137,7 @@ class ExamPreferences(private val context: Context) {
         private const val KEY_IS_VIOLATION_LOCKED = "is_violation_locked"
         private const val KEY_LOCKED_BY_SERVER = "locked_by_server"
 
-        const val DEFAULT_BASE_URL = "https://sparta-exam.rf.gd/"
+        const val DEFAULT_BASE_URL = "https://sparta-exam.smkn3tanjungpandan.com/"
         const val DEFAULT_MAX_VIOLATIONS = 1
         const val MIN_VIOLATIONS = 1
         const val MAX_VIOLATIONS_LIMIT = 10

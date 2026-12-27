@@ -46,7 +46,7 @@ class ExampleRobolectricTest {
     fun `persisted violation lock survives restart and enforces FLAG_SECURE`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val prefs = ExamPreferences(context)
-        prefs.setBaseUrl("https://sparta-exam.rf.gd/?i=1")
+        prefs.setBaseUrl("https://sparta-exam.smkn3tanjungpandan.com/")
         prefs.setViolationCount(1)
         prefs.setViolationLocked(true, byServer = true)
 
@@ -68,10 +68,10 @@ class ExampleRobolectricTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val prefs = ExamPreferences(context)
 
-        assertEquals("https://sparta-exam.rf.gd/", prefs.getBaseUrl())
-        assertEquals("https://sparta-exam.rf.gd/?i=1", prefs.getStartUrl())
+        assertEquals("https://sparta-exam.smkn3tanjungpandan.com/", prefs.getBaseUrl())
+        assertEquals("https://sparta-exam.smkn3tanjungpandan.com/", prefs.getStartUrl())
         assertFalse(prefs.shouldShowStudentServerSettings())
-        assertEquals("https://sparta-exam.rf.gd/", ExamPreferences.normalizeBaseUrl("https://sparta-exam.rf.gd/?i=1"))
+        assertEquals("https://sparta-exam.smkn3tanjungpandan.com/", ExamPreferences.normalizeBaseUrl("https://sparta-exam.smkn3tanjungpandan.com/?i=1"))
         assertEquals("http://192.168.1.10/sparta-browser/", ExamPreferences.normalizeBaseUrl("http://192.168.1.10/sparta-browser"))
 
         assertEquals(1, prefs.getMaxViolations())
