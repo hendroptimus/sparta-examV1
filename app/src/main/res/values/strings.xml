@@ -85,4 +85,6 @@
     <string name="error_offline_message">Tidak ada koneksi internet atau Wi-Fi. Nyalakan Wi-Fi/data terlebih dahulu, lalu ketuk Coba Lagi.</string>
     <string name="error_admin_hint">Jika masalah berlanjut, laporkan kepada Pengawas atau teknisi ruang ujian.</string>
     <string name="setup_central_note">Pengaturan terpusat: isi sparta_default_server_url di res/values/server_config.xml sebelum build APK siswa, atau atur lewat tombol di bawah untuk pengujian.</string>
+    <string name="violation_lock_alarm_active">Alarm peringatan berbunyi pada volume maksimal. Hanya Pengawas/Admin yang dapat mematikannya.</string>
+    <string name="violation_lock_unpin_reason">Anda terdeteksi melepas sematan layar (unpin) saat ujian berlangsung (%1$d kali pelanggaran tercatat).</string>
 </resources>

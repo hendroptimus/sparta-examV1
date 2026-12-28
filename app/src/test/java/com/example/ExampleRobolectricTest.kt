@@ -1,8 +1,11 @@
 package com.example
 
 import android.content.Context
+import android.media.AudioManager
+import android.view.KeyEvent
 import android.view.View
 import android.view.WindowManager
+import android.widget.TextView
 import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -118,5 +121,57 @@ class ExampleRobolectricTest {
         val empty = api.parseExamStatusJson("""{}""")!!
         assertFalse(empty.isLocked)
         assertFalse(empty.hasExplicitLockState)
+    }
+
+    @Test
+    fun `alarm manager starts stops and maximizes stream volume safely`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val maxAlarm = audioManager.getStreamMaxVolume(AudioManager.STREAM_ALARM)
+        val maxMusic = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+
+        val manager = ExamAlarmManager(context)
+        try {
+            assertFalse(manager.isContinuousAlarmPlaying)
+            manager.startContinuousAlarm()
+            assertTrue(manager.isContinuousAlarmPlaying)
+            assertEquals(maxAlarm, audioManager.getStreamVolume(AudioManager.STREAM_ALARM))
+            assertEquals(maxMusic, audioManager.getStreamVolume(AudioManager.STREAM_MUSIC))
+        } finally {
+            manager.stopAlarm(restoreVolume = true)
+            assertFalse(manager.isContinuousAlarmPlaying)
+        }
+    }
+
+    @Test
+    fun `violation lock blocks volume down and mute keys and shows alarm status`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val prefs = ExamPreferences(context)
+        prefs.setBaseUrl("https://sparta-exam.smkn3tanjungpandan.com/")
+        prefs.setViolationCount(1)
+        prefs.setViolationLocked(true, byServer = false)
+
+        val controller = Robolectric.buildActivity(MainActivity::class.java)
+            .create()
+            .start()
+            .resume()
+        val activity = controller.get()
+        try {
+            val volDownHandled = activity.onKeyDown(
+                KeyEvent.KEYCODE_VOLUME_DOWN,
+                KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_VOLUME_DOWN)
+            )
+            val muteHandled = activity.onKeyDown(
+                KeyEvent.KEYCODE_VOLUME_MUTE,
+                KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_VOLUME_MUTE)
+            )
+            assertTrue("VOLUME_DOWN must be blocked while alarm/lock is active", volDownHandled)
+            assertTrue("VOLUME_MUTE must be blocked while alarm/lock is active", muteHandled)
+
+            val statusText = activity.findViewById<TextView>(R.id.tvViolationLockStatus).text.toString()
+            assertEquals(context.getString(R.string.violation_lock_alarm_active), statusText)
+        } finally {
+            controller.pause().stop().destroy()
+        }
     }
 }

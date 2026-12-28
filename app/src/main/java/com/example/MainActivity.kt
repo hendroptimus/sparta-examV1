@@ -15,6 +15,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Message
 import android.os.SystemClock
+import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
@@ -55,6 +56,7 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityMainBinding
     private lateinit var prefs: ExamPreferences
+    private lateinit var alarmManager: ExamAlarmManager
     private val apiClient = ExamApiClient()
 
     private var currentBaseUrl: String = ExamPreferences.DEFAULT_BASE_URL
@@ -65,6 +67,9 @@ class MainActivity : AppCompatActivity() {
     private var isLoginPage: Boolean = true
     private var jsExamLocked: Boolean = false
     private var lockTaskAttemptedForSession: Boolean = false
+    private var wasInLockTaskMode: Boolean = false
+    private var unpinViolationDetected: Boolean = false
+    private var leaveRecordedForPause: Boolean = false
     private var exitDialogShown: Boolean = false
 
     private var hasMainFrameError: Boolean = false
@@ -82,6 +87,7 @@ class MainActivity : AppCompatActivity() {
 
     private var statusPollingJob: Job? = null
     private var loadTimeoutJob: Job? = null
+    private var lockTaskWatchJob: Job? = null
 
     // Video / iframe fullscreen support
     private var customView: View? = null
@@ -114,6 +120,7 @@ class MainActivity : AppCompatActivity() {
         setContentView(binding.root)
 
         prefs = ExamPreferences(this)
+        alarmManager = ExamAlarmManager(this)
         currentBaseUrl = prefs.getBaseUrl()
         violationCount = prefs.getViolationCount()
         isViolationLocked = prefs.isViolationLocked()
@@ -225,6 +232,7 @@ class MainActivity : AppCompatActivity() {
                     return
                 }
                 if (isExamLockedEffective()) {
+                    alarmManager.playShortWarning()
                     Toast.makeText(
                         this@MainActivity,
                         getString(R.string.exam_back_blocked_toast),
@@ -445,9 +453,14 @@ class MainActivity : AppCompatActivity() {
                 !lockTaskAttemptedForSession
             ) {
                 startLockTaskSafely()
+            } else if (lockTaskAttemptedForSession && !isViolationLocked) {
+                startLockTaskWatcher()
             }
-        } else if (wasLocked) {
-            applyNormalSystemBars()
+        } else {
+            stopLockTaskWatcher()
+            if (wasLocked) {
+                applyNormalSystemBars()
+            }
         }
 
         // Polling status setiap 5 detik saat di peserta/keluar.php atau saat sesi terkunci
@@ -490,21 +503,56 @@ class MainActivity : AppCompatActivity() {
 
     private fun startLockTaskSafely() {
         lockTaskAttemptedForSession = true
-        if (isInLockTaskMode()) return
+        if (isInLockTaskMode()) {
+            wasInLockTaskMode = true
+            startLockTaskWatcher()
+            return
+        }
         try {
             startLockTask()
+            if (isInLockTaskMode()) {
+                wasInLockTaskMode = true
+            }
         } catch (_: Exception) {
             // Sebagian perangkat/launcher kustom dapat menolak pin tanpa dukungan sistem
         }
+        startLockTaskWatcher()
     }
 
     private fun stopLockTaskSafely() {
+        stopLockTaskWatcher()
+        wasInLockTaskMode = false
         if (!isInLockTaskMode()) return
         try {
             stopLockTask()
         } catch (_: Exception) {
             // Aman diabaikan bila task sudah tidak di-pin
         }
+    }
+
+    private fun startLockTaskWatcher() {
+        if (lockTaskWatchJob?.isActive == true) return
+        lockTaskWatchJob = lifecycleScope.launch {
+            while (isActive && (isExamPage || jsExamLocked) &&
+                lockTaskAttemptedForSession && !isViolationLocked &&
+                !isAdminDialogOpen && !exitDialogShown && !isEmergencyExiting && !isFinishing
+            ) {
+                val pinned = isInLockTaskMode()
+                if (pinned) {
+                    wasInLockTaskMode = true
+                } else if (wasInLockTaskMode) {
+                    wasInLockTaskMode = false
+                    handleUnpinViolation()
+                    break
+                }
+                delay(LOCK_TASK_WATCH_INTERVAL_MS)
+            }
+        }
+    }
+
+    private fun stopLockTaskWatcher() {
+        lockTaskWatchJob?.cancel()
+        lockTaskWatchJob = null
     }
 
     private fun isInLockTaskMode(): Boolean {
@@ -586,7 +634,11 @@ class MainActivity : AppCompatActivity() {
                 return true
             }
             if (manualCheck) {
-                binding.tvViolationLockStatus.text = getString(R.string.violation_lock_waiting)
+                binding.tvViolationLockStatus.text = if (alarmManager.isContinuousAlarmPlaying) {
+                    getString(R.string.violation_lock_alarm_active)
+                } else {
+                    getString(R.string.violation_lock_waiting)
+                }
             }
         } else if (status.isLocked && (isExamPage || jsExamLocked)) {
             engageViolationLock(byServer = true)
@@ -614,7 +666,14 @@ class MainActivity : AppCompatActivity() {
         isViolationLocked = true
         lockedByServer = byServer
         updateViolationLockMessage()
-        binding.tvViolationLockStatus.text = getString(R.string.violation_lock_waiting)
+        if (!isAdminDialogOpen) {
+            alarmManager.startContinuousAlarm()
+        }
+        binding.tvViolationLockStatus.text = if (alarmManager.isContinuousAlarmPlaying) {
+            getString(R.string.violation_lock_alarm_active)
+        } else {
+            getString(R.string.violation_lock_waiting)
+        }
         binding.violationLockOverlay.isVisible = true
         binding.swipeRefreshLayout.isEnabled = false
         binding.swipeRefreshLayout.isRefreshing = false
@@ -627,10 +686,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateViolationLockMessage() {
-        binding.tvViolationLockMessage.text = if (lockedByServer) {
-            getString(R.string.violation_lock_server_reason, violationCount)
-        } else {
-            getString(
+        binding.tvViolationLockMessage.text = when {
+            unpinViolationDetected -> getString(R.string.violation_lock_unpin_reason, violationCount)
+            lockedByServer -> getString(R.string.violation_lock_server_reason, violationCount)
+            else -> getString(
                 R.string.violation_lock_message,
                 violationCount,
                 prefs.getMaxViolations()
@@ -639,8 +698,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun unlockViolationSession(fromServer: Boolean) {
+        alarmManager.stopAlarm(restoreVolume = true)
         isViolationLocked = false
         lockedByServer = false
+        unpinViolationDetected = false
+        leaveRecordedForPause = false
         pendingViolationLock = false
         pendingViolationWarning = false
         violationCount = 0
@@ -649,6 +711,7 @@ class MainActivity : AppCompatActivity() {
         applyExamSecurityFlags()
         if (isExamPage || jsExamLocked) {
             applyImmersiveStickyMode()
+            if (lockTaskAttemptedForSession) startLockTaskWatcher()
         } else {
             applyNormalSystemBars()
             binding.swipeRefreshLayout.isEnabled = isLoginPage
@@ -667,12 +730,16 @@ class MainActivity : AppCompatActivity() {
     private fun handleExitUnlockedBySupervisor() {
         if (exitDialogShown || isFinishing || isDestroyed) return
         exitDialogShown = true
+        alarmManager.stopAlarm(restoreVolume = true)
         stopStatusPolling()
         jsExamLocked = false
         isExamPage = false
         isExitPage = false
         isViolationLocked = false
         lockedByServer = false
+        unpinViolationDetected = false
+        wasInLockTaskMode = false
+        leaveRecordedForPause = false
         pendingViolationLock = false
         pendingViolationWarning = false
         violationCount = 0
@@ -698,11 +765,15 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun returnToLoginPage() {
+        alarmManager.stopAlarm(restoreVolume = true)
         jsExamLocked = false
         isExamPage = false
         isExitPage = false
         isViolationLocked = false
         lockedByServer = false
+        unpinViolationDetected = false
+        wasInLockTaskMode = false
+        leaveRecordedForPause = false
         pendingViolationLock = false
         pendingViolationWarning = false
         lockTaskAttemptedForSession = false
@@ -725,6 +796,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun closeAppSafely() {
         isEmergencyExiting = true
+        alarmManager.stopAlarm(restoreVolume = true)
         stopStatusPolling()
         stopLockTaskSafely()
         CookieManager.getInstance().flush()
@@ -752,6 +824,7 @@ class MainActivity : AppCompatActivity() {
                 val input = pinBinding.etPin.text?.toString()?.trim().orEmpty()
                 if (prefs.verifyAdminPin(input)) {
                     pinBinding.tilPin.error = null
+                    alarmManager.stopAlarm(restoreVolume = true)
                     dialog.dismiss()
                     showAdminSettingsDialog()
                 } else {
@@ -936,68 +1009,164 @@ class MainActivity : AppCompatActivity() {
         return if (singleUri != null) arrayOf(singleUri) else null
     }
 
-    override fun onPause() {
-        super.onPause()
-        CookieManager.getInstance().flush()
-        if ((isExamPage || jsExamLocked) && !isViolationLocked &&
+    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        val alarmActive = alarmManager.isContinuousAlarmPlaying || isViolationLocked
+        if (alarmActive) {
+            when (keyCode) {
+                KeyEvent.KEYCODE_VOLUME_DOWN,
+                KeyEvent.KEYCODE_VOLUME_MUTE -> {
+                    alarmManager.forceVolumeToMax()
+                    return true
+                }
+                KeyEvent.KEYCODE_HOME,
+                KeyEvent.KEYCODE_APP_SWITCH -> {
+                    alarmManager.startContinuousAlarm()
+                    return true
+                }
+            }
+        } else if (isExamLockedEffective() &&
+            (keyCode == KeyEvent.KEYCODE_HOME || keyCode == KeyEvent.KEYCODE_APP_SWITCH)
+        ) {
+            alarmManager.startContinuousAlarm()
+            return true
+        }
+        return super.onKeyDown(keyCode, event)
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if ((isExamPage || jsExamLocked || isViolationLocked) &&
             !isLaunchingSystemChooser && !isEmergencyExiting &&
             !isFinishing && !isAdminDialogOpen && !exitDialogShown
         ) {
+            handleForcedExitViolation(
+                reason = "Peserta menekan Home / Recent Apps atau berpindah aplikasi",
+                isUnpin = false,
+                showOverlayNow = true
+            )
+        }
+    }
+
+    private fun handleUnpinViolation() {
+        if (isViolationLocked || isAdminDialogOpen || exitDialogShown || isEmergencyExiting) return
+        handleForcedExitViolation(
+            reason = "Peserta melepas sematan layar (unpin) saat ujian berlangsung",
+            isUnpin = true,
+            showOverlayNow = true
+        )
+    }
+
+    private fun handleForcedExitViolation(
+        reason: String,
+        isUnpin: Boolean,
+        showOverlayNow: Boolean
+    ) {
+        if (isUnpin) {
+            unpinViolationDetected = true
+        }
+        alarmManager.startContinuousAlarm()
+
+        if (!isViolationLocked && !leaveRecordedForPause) {
+            leaveRecordedForPause = true
             violationCount++
             prefs.setViolationCount(violationCount)
             val maxViolations = prefs.getMaxViolations()
-            val shouldLockLocally = violationCount >= maxViolations
+            val shouldLockLocally = isUnpin || violationCount >= maxViolations
             if (shouldLockLocally) {
                 isViolationLocked = true
                 lockedByServer = false
                 prefs.setViolationLocked(true, byServer = false)
-                pendingViolationLock = true
+                pendingViolationLock = !showOverlayNow
                 pendingViolationWarning = false
+                if (showOverlayNow) {
+                    showViolationLockScreen(byServer = false)
+                }
             } else {
                 pendingViolationWarning = true
             }
 
-            val cookie = getServerCookie()
-            val page = currentPageUrl
-            val count = violationCount
-            lifecycleScope.launch {
-                val serverResp = apiClient.reportViolation(
-                    baseUrl = currentBaseUrl,
-                    cookieHeader = cookie,
-                    reason = "Aplikasi kehilangan fokus saat halaman ujian aktif",
-                    violationCount = count,
-                    maxViolations = maxViolations,
-                    locallyLocked = shouldLockLocally,
-                    currentPage = page
-                )
-                if (serverResp != null) {
-                    val serverCount = serverResp.violationCount
-                    if (serverCount != null && serverCount > violationCount) {
-                        violationCount = serverCount
-                        prefs.setViolationCount(violationCount)
-                    }
-                    if (serverResp.isLocked && !exitDialogShown) {
-                        engageViolationLock(byServer = true)
-                    }
+            reportViolationToServer(
+                reason = reason,
+                count = violationCount,
+                maxViolations = maxViolations,
+                locallyLocked = shouldLockLocally
+            )
+        } else if (showOverlayNow && isViolationLocked) {
+            showViolationLockScreen(byServer = lockedByServer)
+        }
+    }
+
+    private fun reportViolationToServer(
+        reason: String,
+        count: Int,
+        maxViolations: Int,
+        locallyLocked: Boolean
+    ) {
+        val cookie = getServerCookie()
+        val page = currentPageUrl
+        lifecycleScope.launch {
+            val serverResp = apiClient.reportViolation(
+                baseUrl = currentBaseUrl,
+                cookieHeader = cookie,
+                reason = reason,
+                violationCount = count,
+                maxViolations = maxViolations,
+                locallyLocked = locallyLocked,
+                currentPage = page
+            )
+            if (serverResp != null) {
+                val serverCount = serverResp.violationCount
+                if (serverCount != null && serverCount > violationCount) {
+                    violationCount = serverCount
+                    prefs.setViolationCount(violationCount)
+                    if (isViolationLocked) updateViolationLockMessage()
+                }
+                if (serverResp.isLocked && !exitDialogShown) {
+                    engageViolationLock(byServer = true)
                 }
             }
+        }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        CookieManager.getInstance().flush()
+        if ((isExamPage || jsExamLocked || isViolationLocked) &&
+            !isLaunchingSystemChooser && !isEmergencyExiting &&
+            !isFinishing && !isAdminDialogOpen && !exitDialogShown
+        ) {
+            handleForcedExitViolation(
+                reason = "Aplikasi kehilangan fokus saat halaman ujian aktif",
+                isUnpin = false,
+                showOverlayNow = false
+            )
         }
         binding.webView.onPause()
     }
 
     override fun onResume() {
         super.onResume()
+        leaveRecordedForPause = false
         binding.webView.onResume()
         if (isExamLockedEffective()) {
             applyExamSecurityFlags()
             applyImmersiveStickyMode()
         }
-        if ((pendingViolationLock || isViolationLocked) && !exitDialogShown) {
+        if (wasInLockTaskMode && !isInLockTaskMode() &&
+            (isExamPage || jsExamLocked) && !isViolationLocked &&
+            !isAdminDialogOpen && !exitDialogShown && !isEmergencyExiting
+        ) {
+            wasInLockTaskMode = false
+            handleUnpinViolation()
+        } else if ((pendingViolationLock || isViolationLocked) && !exitDialogShown) {
             pendingViolationLock = false
             showViolationLockScreen(byServer = lockedByServer)
         } else if (pendingViolationWarning && (isExamPage || jsExamLocked) && !exitDialogShown) {
             pendingViolationWarning = false
             showViolationWarningDialog()
+        }
+        if ((isExamPage || jsExamLocked) && lockTaskAttemptedForSession && !isViolationLocked) {
+            startLockTaskWatcher()
         }
         if (shouldPollServerStatus()) {
             startStatusPolling()
@@ -1013,7 +1182,9 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         cancelLoadTimeout()
+        stopLockTaskWatcher()
         stopStatusPolling()
+        alarmManager.release()
         activeWarningDialog?.dismiss()
         activeWarningDialog = null
         filePathCallback?.onReceiveValue(null)
@@ -1046,6 +1217,11 @@ class MainActivity : AppCompatActivity() {
                     }
                 } else {
                     lockTaskAttemptedForSession = false
+                    unpinViolationDetected = false
+                    leaveRecordedForPause = false
+                    if (!isViolationLocked) {
+                        alarmManager.stopAlarm(restoreVolume = true)
+                    }
                     stopLockTaskSafely()
                     if (!isExamPage) {
                         applyNormalSystemBars()
@@ -1288,6 +1464,7 @@ class MainActivity : AppCompatActivity() {
         private const val PATH_KELUAR = "/peserta/keluar.php"
 
         private const val POLL_INTERVAL_MS = 5_000L
+        private const val LOCK_TASK_WATCH_INTERVAL_MS = 1_500L
         private const val PAGE_LOAD_TIMEOUT_MS = 18_000L
         private const val ADMIN_TAP_THRESHOLD = 5
         private const val ADMIN_TAP_WINDOW_MS = 2_500L
