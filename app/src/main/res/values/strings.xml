@@ -87,4 +87,29 @@
     <string name="setup_central_note">Pengaturan terpusat: isi sparta_default_server_url di res/values/server_config.xml sebelum build APK siswa, atau atur lewat tombol di bawah untuk pengujian.</string>
     <string name="violation_lock_alarm_active">Alarm peringatan berbunyi pada volume maksimal. Hanya Pengawas/Admin yang dapat mematikannya.</string>
     <string name="violation_lock_unpin_reason">Anda terdeteksi melepas sematan layar (unpin) saat ujian berlangsung (%1$d kali pelanggaran tercatat).</string>
+
+    <!-- Sparta Simple Keyboard & Enforcement Gate -->
+    <string name="sparta_keyboard_label">Sparta Simple Keyboard</string>
+    <string name="sparta_keyboard_subtype_label">Bahasa Indonesia (Ujian Aman)</string>
+    <string name="sparta_keyboard_subtype_en_label">English (Secure Exam)</string>
+    <string name="sparta_keyboard_banner">Sparta Simple Keyboard · Tanpa Clipboard &amp; Pengaturan</string>
+    <string name="sparta_keyboard_space">Spasi</string>
+    <string name="sparta_keyboard_shift_desc">Tombol huruf besar</string>
+    <string name="sparta_keyboard_backspace_desc">Tombol hapus</string>
+    <string name="sparta_keyboard_enter_desc">Tombol enter</string>
+
+    <string name="keyboard_gate_badge">Keamanan Keyboard</string>
+    <string name="keyboard_gate_icon_desc">Ikon pengaturan keyboard wajib</string>
+    <string name="keyboard_gate_title_enable">Aktifkan Simple Keyboard</string>
+    <string name="keyboard_gate_title_select">Pilih Simple Keyboard</string>
+    <string name="keyboard_gate_message">Demi menjaga kejujuran ujian, aplikasi ini hanya mengizinkan Sparta Simple Keyboard (tanpa menu pengaturan dan tanpa papan klip/clipboard). Silakan ikuti langkah berikut untuk melanjutkan.</string>
+    <string name="keyboard_gate_step_1_pending">1. Aktifkan Sparta Simple Keyboard di Pengaturan</string>
+    <string name="keyboard_gate_step_1_done">1. Sparta Simple Keyboard sudah aktif</string>
+    <string name="keyboard_gate_step_2_pending">2. Pilih Sparta Simple Keyboard sebagai keyboard aktif</string>
+    <string name="keyboard_gate_step_2_done">2. Sparta Simple Keyboard sudah dipilih</string>
+    <string name="keyboard_gate_action_enable">Buka Pengaturan Keyboard</string>
+    <string name="keyboard_gate_action_select">Pilih Keyboard Sekarang</string>
+    <string name="keyboard_gate_action_recheck">Cek Ulang Status</string>
+    <string name="keyboard_gate_switched_toast">Keyboard wajib dikembalikan ke Sparta Simple Keyboard.</string>
+    <string name="keyboard_gate_settings_error">Tidak dapat membuka pengaturan keyboard pada perangkat ini.</string>
 </resources>

@@ -2,19 +2,25 @@ package com.example
 
 import android.content.Context
 import android.media.AudioManager
+import android.provider.Settings
 import android.view.KeyEvent
 import android.view.View
 import android.view.WindowManager
+import android.view.inputmethod.InputMethodInfo
+import android.view.inputmethod.InputMethodManager
 import android.widget.TextView
 import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowInputMethodManager
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -170,6 +176,55 @@ class ExampleRobolectricTest {
 
             val statusText = activity.findViewById<TextView>(R.id.tvViolationLockStatus).text.toString()
             assertEquals(context.getString(R.string.violation_lock_alarm_active), statusText)
+
+            val keyboardOverlay = activity.findViewById<View>(R.id.keyboardLockOverlay)
+            assertEquals(View.GONE, keyboardOverlay.visibility)
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    fun `simple keyboard helper enforces enable and select flow and auto opens settings`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+        val shadowImm: ShadowInputMethodManager = shadowOf(imm)
+
+        // Initially not enabled
+        shadowImm.setEnabledInputMethodInfoList(emptyList())
+        Settings.Secure.putString(context.contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD, "com.google.android.inputmethod.latin/.LatinIME")
+        assertEquals(KeyboardStatus.NOT_ENABLED, ExamKeyboardHelper.getKeyboardStatus(context))
+
+        val controller = Robolectric.buildActivity(MainActivity::class.java)
+            .create()
+            .start()
+            .resume()
+        val activity = controller.get()
+        try {
+            val keyboardOverlay = activity.findViewById<View>(R.id.keyboardLockOverlay)
+            assertEquals(View.VISIBLE, keyboardOverlay.visibility)
+
+            val launched = shadowOf(activity).nextStartedActivity
+            assertEquals(Settings.ACTION_INPUT_METHOD_SETTINGS, launched?.action)
+
+            // Simulate user enabling Sparta Simple Keyboard but not selecting it yet
+            val expectedId = ExamKeyboardHelper.getExpectedImeId(context)
+            val serviceInfo = InputMethodInfo(
+                context.packageName,
+                SpartaSimpleKeyboardService::class.java.name,
+                context.getString(R.string.sparta_keyboard_label),
+                null
+            )
+            shadowImm.setEnabledInputMethodInfoList(listOf(serviceInfo))
+            assertEquals(KeyboardStatus.NOT_SELECTED, ExamKeyboardHelper.getKeyboardStatus(context))
+            assertNull("Simple keyboard must not expose a settings activity", serviceInfo.settingsActivity)
+
+            // Simulate user selecting Sparta Simple Keyboard as active IME
+            Settings.Secure.putString(context.contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD, expectedId)
+            assertEquals(KeyboardStatus.READY, ExamKeyboardHelper.getKeyboardStatus(context))
+
+            activity.onWindowFocusChanged(true)
+            assertEquals(View.GONE, keyboardOverlay.visibility)
         } finally {
             controller.pause().stop().destroy()
         }

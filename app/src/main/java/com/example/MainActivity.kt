@@ -15,10 +15,12 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Message
 import android.os.SystemClock
+import android.view.ActionMode
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.view.inputmethod.InputMethodManager
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.SslErrorHandler
@@ -35,6 +37,7 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -81,6 +84,10 @@ class MainActivity : AppCompatActivity() {
     private var pendingViolationLock: Boolean = false
     private var pendingViolationWarning: Boolean = false
     private var isLaunchingSystemChooser: Boolean = false
+    private var isLaunchingKeyboardSetup: Boolean = false
+    private var lastAutoPromptedKeyboardStatus: KeyboardStatus? = null
+    private var wasKeyboardReady: Boolean = false
+    private var wasExamSecurityLocked: Boolean = false
     private var isEmergencyExiting: Boolean = false
     private var isAdminDialogOpen: Boolean = false
     private var activeWarningDialog: AlertDialog? = null
@@ -88,6 +95,7 @@ class MainActivity : AppCompatActivity() {
     private var statusPollingJob: Job? = null
     private var loadTimeoutJob: Job? = null
     private var lockTaskWatchJob: Job? = null
+    private var keyboardWatchJob: Job? = null
 
     // Video / iframe fullscreen support
     private var customView: View? = null
@@ -135,6 +143,8 @@ class MainActivity : AppCompatActivity() {
         loadEntryScreen()
         if (!prefs.isPlaceholderUrl(currentBaseUrl) && isViolationLocked) {
             showViolationLockScreen(byServer = lockedByServer)
+        } else {
+            enforceSimpleKeyboard(autoOpenSystemScreen = true)
         }
         fetchRemoteConfigInBackground()
     }
@@ -209,6 +219,19 @@ class MainActivity : AppCompatActivity() {
         }
         binding.btnViolationAdminUnlock.setOnClickListener {
             showAdminPinDialog()
+        }
+        binding.btnKeyboardPrimaryAction.setOnClickListener {
+            when (ExamKeyboardHelper.getKeyboardStatus(this)) {
+                KeyboardStatus.NOT_ENABLED -> launchKeyboardSettings()
+                KeyboardStatus.NOT_SELECTED -> launchKeyboardPicker()
+                KeyboardStatus.READY -> enforceSimpleKeyboard(autoOpenSystemScreen = false)
+            }
+        }
+        binding.btnKeyboardSecondaryAction.setOnClickListener {
+            when (ExamKeyboardHelper.getKeyboardStatus(this)) {
+                KeyboardStatus.NOT_SELECTED -> launchKeyboardSettings()
+                else -> enforceSimpleKeyboard(autoOpenSystemScreen = false)
+            }
         }
         binding.adminHotspot.setOnClickListener {
             val now = SystemClock.elapsedRealtime()
@@ -290,6 +313,8 @@ class MainActivity : AppCompatActivity() {
             allowUniversalAccessFromFileURLs = false
         }
 
+        webView.setOnLongClickListener { true }
+        webView.isLongClickable = false
         webView.addJavascriptInterface(SpartaAndroidBridge(), JS_BRIDGE_NAME)
         webView.webViewClient = ExamWebViewClient()
         webView.webChromeClient = ExamWebChromeClient()
@@ -478,10 +503,143 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun applyExamSecurityFlags() {
-        if (isExamLockedEffective()) {
+        val locked = isExamLockedEffective()
+        if (locked) {
             window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            if (!wasExamSecurityLocked) {
+                ExamKeyboardHelper.clearClipboardSafely(this)
+            }
         } else {
             window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+        wasExamSecurityLocked = locked
+    }
+
+    private fun enforceSimpleKeyboard(autoOpenSystemScreen: Boolean) {
+        if (isFinishing || isDestroyed) return
+        if (isViolationLocked || isAdminDialogOpen || exitDialogShown || isEmergencyExiting) {
+            binding.keyboardLockOverlay.isVisible = false
+            return
+        }
+
+        val status = ExamKeyboardHelper.getKeyboardStatus(this)
+        if (status == KeyboardStatus.READY) {
+            wasKeyboardReady = true
+            lastAutoPromptedKeyboardStatus = null
+            binding.keyboardLockOverlay.isVisible = false
+            return
+        }
+
+        if (wasKeyboardReady) {
+            wasKeyboardReady = false
+            ExamKeyboardHelper.clearClipboardSafely(this)
+            hideSoftKeyboard()
+            Toast.makeText(
+                this,
+                getString(R.string.keyboard_gate_switched_toast),
+                Toast.LENGTH_SHORT
+            ).show()
+        } else {
+            hideSoftKeyboard()
+        }
+
+        when (status) {
+            KeyboardStatus.NOT_ENABLED -> {
+                binding.tvKeyboardGateTitle.setText(R.string.keyboard_gate_title_enable)
+                binding.tvKeyboardStep1.setText(R.string.keyboard_gate_step_1_pending)
+                binding.tvKeyboardStep1.setTextColor(ContextCompat.getColor(this, R.color.sparta_text_primary))
+                binding.tvKeyboardStep1.setTypeface(null, android.graphics.Typeface.BOLD)
+                binding.tvKeyboardStep2.setText(R.string.keyboard_gate_step_2_pending)
+                binding.tvKeyboardStep2.setTextColor(ContextCompat.getColor(this, R.color.sparta_text_secondary))
+                binding.tvKeyboardStep2.setTypeface(null, android.graphics.Typeface.NORMAL)
+                binding.btnKeyboardPrimaryAction.setText(R.string.keyboard_gate_action_enable)
+                binding.btnKeyboardSecondaryAction.setText(R.string.keyboard_gate_action_recheck)
+            }
+            KeyboardStatus.NOT_SELECTED -> {
+                binding.tvKeyboardGateTitle.setText(R.string.keyboard_gate_title_select)
+                binding.tvKeyboardStep1.setText(R.string.keyboard_gate_step_1_done)
+                binding.tvKeyboardStep1.setTextColor(ContextCompat.getColor(this, R.color.sparta_teal))
+                binding.tvKeyboardStep1.setTypeface(null, android.graphics.Typeface.BOLD)
+                binding.tvKeyboardStep2.setText(R.string.keyboard_gate_step_2_pending)
+                binding.tvKeyboardStep2.setTextColor(ContextCompat.getColor(this, R.color.sparta_text_primary))
+                binding.tvKeyboardStep2.setTypeface(null, android.graphics.Typeface.BOLD)
+                binding.btnKeyboardPrimaryAction.setText(R.string.keyboard_gate_action_select)
+                binding.btnKeyboardSecondaryAction.setText(R.string.keyboard_gate_action_enable)
+            }
+            KeyboardStatus.READY -> return
+        }
+
+        binding.keyboardLockOverlay.isVisible = true
+
+        if (autoOpenSystemScreen && lastAutoPromptedKeyboardStatus != status) {
+            lastAutoPromptedKeyboardStatus = status
+            if (status == KeyboardStatus.NOT_ENABLED) {
+                launchKeyboardSettings()
+            } else {
+                launchKeyboardPicker()
+            }
+        }
+    }
+
+    private fun launchKeyboardSettings() {
+        isLaunchingKeyboardSetup = true
+        val opened = ExamKeyboardHelper.openInputMethodSettings(this)
+        if (!opened) {
+            isLaunchingKeyboardSetup = false
+            Toast.makeText(
+                this,
+                getString(R.string.keyboard_gate_settings_error),
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
+
+    private fun launchKeyboardPicker() {
+        isLaunchingKeyboardSetup = true
+        binding.rootContainer.post {
+            val shown = ExamKeyboardHelper.showInputMethodPicker(this)
+            if (!shown) {
+                isLaunchingKeyboardSetup = false
+            }
+        }
+    }
+
+    private fun hideSoftKeyboard() {
+        val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager ?: return
+        imm.hideSoftInputFromWindow(binding.rootContainer.windowToken, 0)
+    }
+
+    private fun startKeyboardWatcher() {
+        if (keyboardWatchJob?.isActive == true) return
+        keyboardWatchJob = lifecycleScope.launch {
+            while (isActive && !isFinishing && !isDestroyed) {
+                if (!isViolationLocked && !isAdminDialogOpen && !exitDialogShown &&
+                    !isEmergencyExiting && !isLaunchingKeyboardSetup
+                ) {
+                    val status = ExamKeyboardHelper.getKeyboardStatus(this@MainActivity)
+                    if (status != KeyboardStatus.READY) {
+                        if (!binding.keyboardLockOverlay.isVisible) {
+                            enforceSimpleKeyboard(autoOpenSystemScreen = true)
+                        }
+                    } else if (binding.keyboardLockOverlay.isVisible) {
+                        enforceSimpleKeyboard(autoOpenSystemScreen = false)
+                    }
+                }
+                delay(KEYBOARD_WATCH_INTERVAL_MS)
+            }
+        }
+    }
+
+    private fun stopKeyboardWatcher() {
+        keyboardWatchJob?.cancel()
+        keyboardWatchJob = null
+    }
+
+    override fun onActionModeStarted(mode: ActionMode?) {
+        super.onActionModeStarted(mode)
+        // Tutup toolbar Salin / Tempel / Pilih Semua agar peserta tidak menyalin dari clipboard
+        if (isExamLockedEffective() || !binding.keyboardLockOverlay.isVisible) {
+            mode?.finish()
         }
     }
 
@@ -674,6 +832,7 @@ class MainActivity : AppCompatActivity() {
         } else {
             getString(R.string.violation_lock_waiting)
         }
+        binding.keyboardLockOverlay.isVisible = false
         binding.violationLockOverlay.isVisible = true
         binding.swipeRefreshLayout.isEnabled = false
         binding.swipeRefreshLayout.isRefreshing = false
@@ -1030,14 +1189,19 @@ class MainActivity : AppCompatActivity() {
             alarmManager.startContinuousAlarm()
             return true
         }
+        if (event != null && event.isCtrlPressed &&
+            (keyCode == KeyEvent.KEYCODE_V || keyCode == KeyEvent.KEYCODE_C || keyCode == KeyEvent.KEYCODE_X)
+        ) {
+            return true
+        }
         return super.onKeyDown(keyCode, event)
     }
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
         if ((isExamPage || jsExamLocked || isViolationLocked) &&
-            !isLaunchingSystemChooser && !isEmergencyExiting &&
-            !isFinishing && !isAdminDialogOpen && !exitDialogShown
+            !isLaunchingSystemChooser && !isLaunchingKeyboardSetup &&
+            !isEmergencyExiting && !isFinishing && !isAdminDialogOpen && !exitDialogShown
         ) {
             handleForcedExitViolation(
                 reason = "Peserta menekan Home / Recent Apps atau berpindah aplikasi",
@@ -1130,10 +1294,11 @@ class MainActivity : AppCompatActivity() {
 
     override fun onPause() {
         super.onPause()
+        stopKeyboardWatcher()
         CookieManager.getInstance().flush()
         if ((isExamPage || jsExamLocked || isViolationLocked) &&
-            !isLaunchingSystemChooser && !isEmergencyExiting &&
-            !isFinishing && !isAdminDialogOpen && !exitDialogShown
+            !isLaunchingSystemChooser && !isLaunchingKeyboardSetup &&
+            !isEmergencyExiting && !isFinishing && !isAdminDialogOpen && !exitDialogShown
         ) {
             handleForcedExitViolation(
                 reason = "Aplikasi kehilangan fokus saat halaman ujian aktif",
@@ -1147,6 +1312,7 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         leaveRecordedForPause = false
+        isLaunchingKeyboardSetup = false
         binding.webView.onResume()
         if (isExamLockedEffective()) {
             applyExamSecurityFlags()
@@ -1164,10 +1330,13 @@ class MainActivity : AppCompatActivity() {
         } else if (pendingViolationWarning && (isExamPage || jsExamLocked) && !exitDialogShown) {
             pendingViolationWarning = false
             showViolationWarningDialog()
+        } else {
+            enforceSimpleKeyboard(autoOpenSystemScreen = true)
         }
         if ((isExamPage || jsExamLocked) && lockTaskAttemptedForSession && !isViolationLocked) {
             startLockTaskWatcher()
         }
+        startKeyboardWatcher()
         if (shouldPollServerStatus()) {
             startStatusPolling()
         }
@@ -1175,13 +1344,20 @@ class MainActivity : AppCompatActivity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus && isExamLockedEffective()) {
-            applyImmersiveStickyMode()
+        if (hasFocus) {
+            isLaunchingKeyboardSetup = false
+            if (isExamLockedEffective()) {
+                applyImmersiveStickyMode()
+            }
+            if (!isViolationLocked && !isAdminDialogOpen && !exitDialogShown) {
+                enforceSimpleKeyboard(autoOpenSystemScreen = false)
+            }
         }
     }
 
     override fun onDestroy() {
         cancelLoadTimeout()
+        stopKeyboardWatcher()
         stopLockTaskWatcher()
         stopStatusPolling()
         alarmManager.release()
@@ -1465,6 +1641,7 @@ class MainActivity : AppCompatActivity() {
 
         private const val POLL_INTERVAL_MS = 5_000L
         private const val LOCK_TASK_WATCH_INTERVAL_MS = 1_500L
+        private const val KEYBOARD_WATCH_INTERVAL_MS = 1_500L
         private const val PAGE_LOAD_TIMEOUT_MS = 18_000L
         private const val ADMIN_TAP_THRESHOLD = 5
         private const val ADMIN_TAP_WINDOW_MS = 2_500L
